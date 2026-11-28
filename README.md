@@ -72,10 +72,10 @@ Then open:
 * API home: <http://localhost:8000/>
 * Swagger UI / API docs: <http://localhost:8000/docs/>
 
-To pin a specific version, use its tag (matching a release, e.g. `v2.6.0`):
+To pin a specific version, use its tag (matching a release, e.g. `v2.9.0`):
 
 ```bash
-docker run --rm -p 8000:8000 flamapy/flamapy-rest:v2.6.0
+docker run --rm -p 8000:8000 flamapy/flamapy-rest:v2.9.0
 ```
 
 Run it detached and give the container a name so it's easy to stop later:
