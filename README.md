@@ -153,8 +153,11 @@ a plugin name (`sat`, `bdd`, `z3`; `fm`, `sdd`, `sharpsat`, `dnnf` where the ope
 installation have them), or `auto`, the default, which hands the choice to the query planner.
 The planner only chooses exact implementations: to use an approximate one, name its backend (the
 result carries `X-Flamapy-Exact: false`). A named backend that does not support the whole model,
-such as `sat` on arithmetic constraints, answers `422`; with `allow_approximate=true` it analyses
-the part it supports and the result is marked inexact. `FLAMAPY_BACKEND` in the container's
+such as `sat` on arithmetic constraints, answers `422`; with `allow_partial_model=true` it analyses
+the part it supports and the result is marked inexact (`allow_approximate`, its former name, is
+still accepted). A malformed model (one that repeats a feature or an attribute, or uses something
+that is not declared) answers `400` with the reason; `allow_malformed_model=true` analyses it anyway,
+and the result is inexact. `FLAMAPY_BACKEND` in the container's
 environment names a backend for every call that does not.
 
 ```bash
@@ -170,7 +173,8 @@ The Python facade returns an `OperationResult` envelope. The body of a response 
 | Header | Meaning |
 |---|---|
 | `X-Flamapy-Plugin` / `X-Flamapy-Backend` | The plugin that produced the result and the model it ran on (`pysat`, `bdd`, `z3`, …) |
-| `X-Flamapy-Exact` | `false` when an approximate implementation produced the result, or a backend that ignored part of the model |
+| `X-Flamapy-Exact` | `false` when the result may not be exact; `X-Flamapy-Caveats` says why |
+| `X-Flamapy-Caveats` | Only on inexact results: a JSON list of reasons, such as `approximate algorithm`, a malformed model or a backend that ignored part of the model |
 | `X-Flamapy-Planner` | `explicit` when the call named the backend; otherwise the planner's choice and its reasons (estimated milliseconds, …) |
 | `X-Flamapy-Wall-Time` | Seconds spent in the operation (on a cached response, `X-Cache: HIT`, the time of the run that computed it) |
 | `X-Flamapy-Model-Hash` | Canonical hash of the uploaded model |
@@ -220,7 +224,8 @@ result cache, all configurable through environment variables (e.g. `docker run -
 | `FLAMAPY_CACHE_MAXSIZE` | `128` | Max cached results per worker |
 | `FLAMAPY_TRUST_PROXY` | `false` | Set to `true` behind a reverse proxy so rate limits see the real client IP (`X-Forwarded-For`) |
 | `FLAMAPY_BACKEND` | unset | The backend of every call that does not name one; unset or `auto`, the query planner chooses |
-| `FLAMAPY_ALLOW_APPROXIMATE` | unset | `1` makes `allow_approximate=true` the default |
+| `FLAMAPY_ALLOW_PARTIAL_MODEL` | unset | `1` makes `allow_partial_model=true` the default |
+| `FLAMAPY_ALLOW_MALFORMED_MODEL` | unset | `1` makes `allow_malformed_model=true` the default |
 | `FLAMAPY_NO_CACHE` | unset | `1` turns off flamapy's on-disk cache of compiled models (`FLAMAPY_CACHE_DIR`, `FLAMAPY_CACHE_MAX_MB` configure it) |
 | `WEB_CONCURRENCY` | `2` | gunicorn worker count (Docker image) |
 | `GUNICORN_TIMEOUT` | `120` | gunicorn hard worker timeout; keep it above `FLAMAPY_OPERATION_TIMEOUT` |

@@ -68,6 +68,9 @@ _ENUM_VALUES = {
     'backend': [b.value for b in Backend],
 }
 
+# The option of FLAMAFeatureModel itself, accepted with every uploaded model.
+MALFORMED_FIELD = 'allow_malformed_model'
+
 _SWAGGER_TYPES = {int: 'integer', float: 'number', bool: 'boolean', str: 'string'}
 
 # The provenance of every result (the facade's ``OperationResult`` envelope: plugin, backend, exact,
@@ -78,6 +81,7 @@ PROVENANCE_HEADERS = (
     ('X-Flamapy-Plugin', 'plugin'),
     ('X-Flamapy-Backend', 'backend'),
     ('X-Flamapy-Exact', 'exact'),
+    ('X-Flamapy-Caveats', 'caveats'),
     ('X-Flamapy-Planner', 'planner'),
     ('X-Flamapy-Wall-Time', 'wall_time'),
     ('X-Flamapy-Model-Hash', 'model_hash'),
@@ -185,6 +189,8 @@ def _resolve_kwargs(operation: Any, work_dir: str) -> dict[str, Any]:
                 abort(400, f"Missing required file '{field}'")
         else:
             raw = request.form.get(field)
+            if raw is None and field == 'allow_partial_model':
+                raw = request.form.get('allow_approximate')  # its deprecated name
             if raw is not None and raw != '':
                 allowed = _ENUM_VALUES.get(param.name)
                 if allowed is not None and raw not in allowed:
@@ -198,14 +204,21 @@ def _resolve_kwargs(operation: Any, work_dir: str) -> dict[str, Any]:
     return kwargs
 
 
+def _allow_malformed_model() -> Optional[bool]:
+    """The model-level option of the request; None (the server's setting) when not sent."""
+    raw = request.form.get(MALFORMED_FIELD)
+    return bool(_convert(raw, bool)) if raw else None
+
+
 def _cache_key(
-    operation_name: str, operation: Any, model_path: Optional[str], kwargs: dict[str, Any]
+    operation_name: str, operation: Any, model_path: Optional[str], kwargs: dict[str, Any],
+    allow_malformed_model: Optional[bool],
 ) -> str:
     """Digest of everything that determines the result: the operation, the model
     contents and every argument (file arguments by content, not by temp path)."""
     file_params = {p.name for p in _operation_params(operation) if _is_file_param(p)}
     digest = hashlib.sha256()
-    digest.update(operation_name.encode())
+    digest.update(f'{operation_name}\x00{allow_malformed_model}\x00'.encode())
     if model_path is not None:
         with open(model_path, 'rb') as model_file:
             digest.update(model_file.read())
@@ -222,6 +235,8 @@ def _cache_key(
 def _header_value(value: Any) -> str:
     if isinstance(value, bool):
         return 'true' if value else 'false'
+    if isinstance(value, list):
+        return json.dumps(value)  # ASCII, as a header needs: feature names may be anything
     return str(value)
 
 
@@ -232,7 +247,7 @@ def _respond(entry: dict[str, Any], cache_status: str) -> Response:
     response: Response = jsonify(entry['value'])
     response.headers['X-Cache'] = cache_status
     for header, field in PROVENANCE_HEADERS:
-        if provenance.get(field) is not None:
+        if provenance.get(field) not in (None, []):
             response.headers[header] = _header_value(provenance[field])
     return response
 
@@ -256,17 +271,19 @@ def _api_call(operation_name: str) -> Any:
         model_path = _save_upload(uploaded_model, work_dir) if uploaded_model else None
         kwargs = _resolve_kwargs(operation, work_dir)
 
-        key = _cache_key(operation_name, operation, model_path, kwargs)
+        allow_malformed = _allow_malformed_model()
+        key = _cache_key(operation_name, operation, model_path, kwargs, allow_malformed)
         cached = result_cache.get(key)
         if cached is not None:
             return _respond(cached, 'HIT')
 
         try:
             value, provenance = run_operation(
-                model_path, operation_name, kwargs, current_app.config['OPERATION_TIMEOUT']
+                model_path, operation_name, kwargs, current_app.config['OPERATION_TIMEOUT'],
+                allow_malformed,
             )
         except ModelParseError as exc:
-            abort(400, f"The uploaded model could not be parsed: {exc}")
+            abort(400, str(exc))
         except OperationTimeout as exc:
             abort(504, str(exc))
         except FlamaException as exc:
@@ -292,9 +309,10 @@ def _plan_call(operation_name: str) -> Any:
         model_path = _save_upload(uploaded_model, work_dir)
         try:
             chosen = run_plan(model_path, operation_name,
-                              current_app.config['OPERATION_TIMEOUT'])
+                              current_app.config['OPERATION_TIMEOUT'],
+                              _allow_malformed_model())
         except ModelParseError as exc:
-            abort(400, f"The uploaded model could not be parsed: {exc}")
+            abort(400, str(exc))
         except OperationTimeout as exc:
             abort(504, str(exc))
         except FlamaException as exc:
@@ -322,6 +340,12 @@ def extract_docstring_with_swagger_info(method: Any) -> str:
             "        in: formData",
             "        type: file",
             "        required: true",
+            f"      - name: {MALFORMED_FIELD}",
+            "        in: formData",
+            "        type: boolean",
+            "        required: false",
+            "        description: Analyse a model that is unclear (a repeated feature, a"
+            " constraint on something not declared) instead of answering 400 (inexact result)",
         ]
     for param in _operation_params(method):
         ptype = 'file' if _is_file_param(param) else _SWAGGER_TYPES.get(
@@ -336,7 +360,7 @@ def extract_docstring_with_swagger_info(method: Any) -> str:
         ]
         if _is_json_param(param):
             lines.append("        description: JSON (an object or a list) or a plain string")
-        if param.name == 'allow_approximate':
+        if param.name == 'allow_partial_model':
             lines.append("        description: Let a named backend that does not support"
                          " the whole model analyse the part it supports (inexact result)")
         if param.name in _ENUM_VALUES:
@@ -378,6 +402,10 @@ def _plan_docstring(operation_name: str) -> str:
         "        in: formData",
         "        type: file",
         "        required: true",
+        f"      - name: {MALFORMED_FIELD}",
+        "        in: formData",
+        "        type: boolean",
+        "        required: false",
         "    responses:",
         "      200:",
         "        description: The planner's choice",

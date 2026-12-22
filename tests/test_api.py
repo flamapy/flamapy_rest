@@ -1,4 +1,5 @@
 import io
+import json
 from typing import Any, Iterator
 
 import pytest
@@ -103,7 +104,7 @@ def test_expensive_tier_is_stricter(client: FlaskClient) -> None:
 
 
 def test_runner_kills_operation_on_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
-    def slow_execute(model_path: str, operation_name: str, kwargs: dict[str, Any]) -> None:
+    def slow_execute(*_args: Any) -> None:
         import time
         time.sleep(10)
 
@@ -114,7 +115,8 @@ def test_runner_kills_operation_on_timeout(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_timeout_maps_to_504(client: FlaskClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    def timing_out(model_path: str, operation_name: str, kwargs: dict[str, Any], timeout: int) -> Any:
+    def timing_out(model_path: str, operation_name: str, kwargs: dict[str, Any], timeout: int,
+                   allow_malformed_model: Any) -> Any:
         raise OperationTimeout('too slow')
 
     flask_app.config['OPERATION_TIMEOUT'] = 1
@@ -175,15 +177,15 @@ def test_cache_hit_keeps_the_provenance(client: FlaskClient) -> None:
     assert hit.headers['X-Flamapy-Backend'] == 'pysat'
 
 
-def test_the_planner_stays_exact_with_allow_approximate(client: FlaskClient) -> None:
-    data = {**_model_upload(), 'backend': 'auto', 'allow_approximate': 'true'}
+def test_the_planner_stays_exact_with_allow_partial_model(client: FlaskClient) -> None:
+    data = {**_model_upload(), 'backend': 'auto', 'allow_partial_model': 'true'}
     response = client.post(CORE_FEATURES, data=data)
     assert response.status_code == 200
     assert response.headers['X-Flamapy-Planner'].startswith('auto:')
     assert response.headers['X-Flamapy-Exact'] == 'true'
 
 
-def test_allow_approximate_accepts_a_backend_below_the_model_level(client: FlaskClient) -> None:
+def test_allow_partial_model_accepts_a_backend_below_the_model_level(client: FlaskClient) -> None:
     model = (b'features\n    A\n        mandatory\n            B {Fun 8}\n'
              b'constraints\n    B.Fun < 7\n')
 
@@ -193,10 +195,13 @@ def test_allow_approximate_accepts_a_backend_below_the_model_level(client: Flask
 
     refused = post()
     assert refused.status_code == 422
-    assert 'allow_approximate' in refused.get_json()['error']
-    accepted = post(allow_approximate='true')
+    assert 'allow_partial_model' in refused.get_json()['error']
+    accepted = post(allow_partial_model='true')
     assert accepted.status_code == 200
     assert accepted.headers['X-Flamapy-Exact'] == 'false'
+    assert json.loads(accepted.headers['X-Flamapy-Caveats']) == [
+        "partial model: the 'sat' backend ignored 1 constraint(s)"]
+    assert post(allow_approximate='true').status_code == 200  # its name in 2.9
 
 
 def test_plan_endpoint_explains_the_choice(client: FlaskClient) -> None:
@@ -218,7 +223,8 @@ def test_plan_only_exists_for_backend_selectable_operations(client: FlaskClient)
 
 def test_an_operation_that_cannot_run_is_a_422_with_a_reason(
         client: FlaskClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    def failing(model_path: Any, operation_name: str, kwargs: dict[str, Any], timeout: int) -> Any:
+    def failing(model_path: Any, operation_name: str, kwargs: dict[str, Any], timeout: int,
+                   allow_malformed_model: Any) -> Any:
         raise FlamaException("No installed backend can run 'configurations_number' on this model")
 
     monkeypatch.setattr(operations_routes, 'run_operation', failing)
@@ -329,4 +335,21 @@ def test_swagger_spec_lists_every_route(client: FlaskClient) -> None:
     params = spec['paths']['/api/v1/operations/configurations_number']['post']['parameters']
     backend = next(p for p in params if p['name'] == 'backend')
     assert 'auto' in backend['enum']
-    assert any(p['name'] == 'allow_approximate' for p in params)
+    assert {'allow_partial_model', 'allow_malformed_model'} <= {p['name'] for p in params}
+
+
+def test_a_malformed_model_is_a_400_unless_allowed(client: FlaskClient) -> None:
+    model = 'features\n    R\n        optional\n            ñA\n            ñA\n'.encode()
+
+    def post(url: str, **fields: str) -> Any:
+        return client.post(url, data={'model': (io.BytesIO(model), 'm.uvl'), **fields})
+
+    for url in (SATISFIABLE, f'{SATISFIABLE}/plan'):
+        refused = post(url)
+        assert refused.status_code == 400
+        assert refused.get_json()['error'].startswith("Malformed model: feature '")
+        assert post(url, allow_malformed_model='true').status_code == 200
+    accepted = post(SATISFIABLE, allow_malformed_model='true')
+    assert accepted.headers['X-Flamapy-Exact'] == 'false'
+    assert 'is declared twice (lines 4 and 5)' in json.loads(accepted.headers['X-Flamapy-Caveats'])[0]
+    assert post(SATISFIABLE).status_code == 400  # not answered from the cache

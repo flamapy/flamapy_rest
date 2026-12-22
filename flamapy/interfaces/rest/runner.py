@@ -1,7 +1,7 @@
 import multiprocessing
 from typing import Any, Callable, Optional
 
-from flamapy.core.exceptions import FlamaException
+from flamapy.core.exceptions import FlamaException, MalformedModelError
 from flamapy.interfaces.python.flamapy_feature_model import FLAMAFeatureModel
 
 
@@ -10,7 +10,7 @@ class OperationTimeout(Exception):
 
 
 class ModelParseError(Exception):
-    """The uploaded model could not be parsed."""
+    """The uploaded model could not be parsed, or is malformed; the message says why."""
 
 
 class OperationCrashed(RuntimeError):
@@ -23,24 +23,28 @@ class OperationCrashed(RuntimeError):
 Outcome = tuple[Any, dict[str, Any]]
 
 
-def _load(model_path: str) -> FLAMAFeatureModel:
+def _load(model_path: str, allow_malformed_model: Optional[bool]) -> FLAMAFeatureModel:
     try:
-        return FLAMAFeatureModel(model_path)
-    except FlamaException as exc:
+        return FLAMAFeatureModel(model_path, allow_malformed_model=allow_malformed_model)
+    except MalformedModelError as exc:
         raise ModelParseError(str(exc)) from exc
+    except FlamaException as exc:
+        raise ModelParseError(f'The uploaded model could not be parsed: {exc}') from exc
 
 
-def _execute(model_path: Optional[str], operation_name: str, kwargs: dict[str, Any]) -> Outcome:
+def _execute(model_path: Optional[str], operation_name: str, kwargs: dict[str, Any],
+             allow_malformed_model: Optional[bool]) -> Outcome:
     # A producer (generate_random_feature_model) is a static facade method: no model.
-    target = FLAMAFeatureModel if model_path is None else _load(model_path)
+    target = FLAMAFeatureModel if model_path is None else _load(model_path, allow_malformed_model)
     envelope = getattr(target, operation_name)(**kwargs)
     provenance = envelope.to_dict()
     provenance.pop('value', None)
     return envelope.value, provenance
 
 
-def _plan(model_path: str, operation_name: str) -> dict[str, Any]:
-    feature_model = _load(model_path)
+def _plan(model_path: str, operation_name: str,
+          allow_malformed_model: Optional[bool]) -> dict[str, Any]:
+    feature_model = _load(model_path, allow_malformed_model)
     chosen = feature_model.plan(operation_name)
     return {'operation': operation_name, **chosen.to_dict(feature_model.fm_model.get_extension())}
 
@@ -95,17 +99,20 @@ def _run_in_child(task: Callable[..., Any], args: tuple[Any, ...], timeout: int,
 
 
 def run_operation(
-    model_path: Optional[str], operation_name: str, kwargs: dict[str, Any], timeout: int
+    model_path: Optional[str], operation_name: str, kwargs: dict[str, Any], timeout: int,
+    allow_malformed_model: Optional[bool] = None,
 ) -> Outcome:
     """Parse the model (none for a producer) and run the operation under the time budget;
     returns the value and its provenance."""
     result: Outcome = _run_in_child(
-        _execute, (model_path, operation_name, kwargs), timeout, operation_name)
+        _execute, (model_path, operation_name, kwargs, allow_malformed_model), timeout,
+        operation_name)
     return result
 
 
-def run_plan(model_path: str, operation_name: str, timeout: int) -> dict[str, Any]:
+def run_plan(model_path: str, operation_name: str, timeout: int,
+             allow_malformed_model: Optional[bool] = None) -> dict[str, Any]:
     """Parse the model and ask the query planner which backend would run the operation."""
     chosen: dict[str, Any] = _run_in_child(
-        _plan, (model_path, operation_name), timeout, operation_name)
+        _plan, (model_path, operation_name, allow_malformed_model), timeout, operation_name)
     return chosen
