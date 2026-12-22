@@ -56,7 +56,7 @@ def _log_request(response: Response) -> Response:
 
 @app.errorhandler(HTTPException)
 def _json_http_error(error: HTTPException) -> tuple[Response, int]:
-    # Covers 400/404/413/429/504...; keeps API errors as JSON instead of HTML.
+    # Covers 400/404/413/422/429/504...; keeps API errors as JSON instead of HTML.
     return jsonify(error=error.description), error.code or 500
 
 

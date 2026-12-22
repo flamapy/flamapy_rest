@@ -70,10 +70,10 @@ _ENUM_VALUES = {
 
 _SWAGGER_TYPES = {int: 'integer', float: 'number', bool: 'boolean', str: 'string'}
 
-# The provenance of every result (the facade's ``last_result``: plugin, backend, exact,
+# The provenance of every result (the facade's ``OperationResult`` envelope: plugin, backend, exact,
 # planner rationale, wall time of the run that computed it, hash of the model, whether the
 # backend model came from the artifact cache) travels in response headers, so the body stays
-# the bare value the Python facade returns.
+# the envelope's bare ``value``.
 PROVENANCE_HEADERS = (
     ('X-Flamapy-Plugin', 'plugin'),
     ('X-Flamapy-Backend', 'backend'),
@@ -271,14 +271,11 @@ def _api_call(operation_name: str) -> Any:
             abort(504, str(exc))
         except FlamaException as exc:
             # The operation could not run: an unknown backend, invalid inputs, or no
-            # installed plugin able to run it on this model (backend=auto). 404 as in 2.6,
-            # with the reason; 3.0 moves this to 422.
-            abort(404, str(exc))
+            # installed plugin able to run it exactly on this model.
+            abort(422, str(exc))
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
 
-    if value is None:
-        return jsonify(error='Not valid result'), 404
     entry = {
         'value': json.loads(json.dumps(value, cls=CustomJSONEncoder)),
         'provenance': provenance,
@@ -290,20 +287,18 @@ def _api_call(operation_name: str) -> Any:
 def _plan_call(operation_name: str) -> Any:
     """Which backend ``backend=auto`` would pick for the operation on the uploaded model."""
     uploaded_model = _uploaded_model()
-    raw = request.form.get('allow_approximate')
-    allow_approximate = _convert(raw, bool) if raw not in (None, '') else None
     work_dir = tempfile.mkdtemp(prefix='flamapy_')
     try:
         model_path = _save_upload(uploaded_model, work_dir)
         try:
-            chosen = run_plan(model_path, operation_name, allow_approximate,
+            chosen = run_plan(model_path, operation_name,
                               current_app.config['OPERATION_TIMEOUT'])
         except ModelParseError:
             abort(400, "The uploaded model could not be parsed")
         except OperationTimeout as exc:
             abort(504, str(exc))
         except FlamaException as exc:
-            abort(404, str(exc))
+            abort(422, str(exc))
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
     return jsonify(chosen)
@@ -342,8 +337,8 @@ def extract_docstring_with_swagger_info(method: Any) -> str:
         if _is_json_param(param):
             lines.append("        description: JSON (an object or a list) or a plain string")
         if param.name == 'allow_approximate':
-            lines.append("        description: Only with backend=auto, let the planner choose"
-                         " approximate implementations")
+            lines.append("        description: Let a named backend that does not support"
+                         " the whole model analyse the part it supports (inexact result)")
         if param.name in _ENUM_VALUES:
             lines.append("        enum:")
             lines += [f"          - {value}" for value in _ENUM_VALUES[param.name]]
@@ -359,7 +354,7 @@ def extract_docstring_with_swagger_info(method: Any) -> str:
     for header, _ in PROVENANCE_HEADERS:
         lines += [f"          {header}:", "            type: string"]
     lines += [
-        "      404:",
+        "      422:",
         "        description: The operation could not run (unknown backend, invalid input,"
         " or no installed plugin can run it on this model); the body says why",
     ]
@@ -370,7 +365,7 @@ def extract_docstring_with_swagger_info(method: Any) -> str:
 def _plan_docstring(operation_name: str) -> str:
     """The flasgger spec of an operation's ``/plan`` endpoint."""
     lines = [
-        f"Which backend backend=auto would run {operation_name} on the uploaded model, and"
+        f"Which backend the planner would run {operation_name} with on the uploaded model, and"
         " why: the plugin, its model extension, the transformation chain, the estimated"
         " cost in milliseconds, the rationale and the alternatives. Nothing is executed.",
         "    ---",
@@ -383,15 +378,10 @@ def _plan_docstring(operation_name: str) -> str:
         "        in: formData",
         "        type: file",
         "        required: true",
-        "      - name: allow_approximate",
-        "        in: formData",
-        "        type: boolean",
-        "        required: false",
-        "        description: Also consider approximate implementations",
         "    responses:",
         "      200:",
         "        description: The planner's choice",
-        "      404:",
+        "      422:",
         "        description: No installed plugin can run the operation on this model",
     ]
     return "\n".join(lines) + "\n"

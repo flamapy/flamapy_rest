@@ -125,6 +125,8 @@ from flamapy.core.exceptions import FlamaException
 from flamapy.interfaces.python.flamapy_feature_model import FLAMAFeatureModel
 
 CONFIGURATIONS_NUMBER = '/api/v1/operations/configurations_number'
+CORE_FEATURES = '/api/v1/operations/core_features'
+COUNTERS = {'bdd', 'sdd', 'pysat'}
 
 
 def test_every_facade_method_has_a_route() -> None:
@@ -141,10 +143,10 @@ def test_result_carries_its_provenance_in_headers(client: FlaskClient) -> None:
     response = client.post(SATISFIABLE, data=_model_upload())
     assert response.status_code == 200
     assert response.get_json() is True
-    assert response.headers['X-Flamapy-Plugin'] == 'pysat_metamodel'
+    assert response.headers['X-Flamapy-Plugin'] == 'pysat'
     assert response.headers['X-Flamapy-Backend'] == 'pysat'
     assert response.headers['X-Flamapy-Exact'] == 'true'
-    assert 'X-Flamapy-Planner' not in response.headers  # historical default, no planner
+    assert response.headers['X-Flamapy-Planner'].startswith('auto: pysat')
     assert len(response.headers['X-Flamapy-Model-Hash']) >= 16
     assert response.headers['X-Flamapy-Artifact-Cache'] == 'false'
 
@@ -153,8 +155,10 @@ def test_auto_backend_reports_the_planner(client: FlaskClient) -> None:
     response = client.post(CONFIGURATIONS_NUMBER, data={**_model_upload(), 'backend': 'auto'})
     assert response.status_code == 200
     assert response.get_json() == 816
-    assert response.headers['X-Flamapy-Backend'] == 'bdd'
-    assert response.headers['X-Flamapy-Planner'].startswith('auto: bdd')
+    # Which counter is cheapest depends on the installed plugins (flamapy-sdd is optional).
+    backend = response.headers['X-Flamapy-Backend']
+    assert backend in COUNTERS
+    assert response.headers['X-Flamapy-Planner'].startswith(f'auto: {backend}')
 
 
 def test_cache_hit_keeps_the_provenance(client: FlaskClient) -> None:
@@ -164,22 +168,39 @@ def test_cache_hit_keeps_the_provenance(client: FlaskClient) -> None:
     assert hit.headers['X-Flamapy-Backend'] == 'pysat'
 
 
-def test_allow_approximate_is_a_parameter(client: FlaskClient) -> None:
+def test_the_planner_stays_exact_with_allow_approximate(client: FlaskClient) -> None:
     data = {**_model_upload(), 'backend': 'auto', 'allow_approximate': 'true'}
-    response = client.post('/api/v1/operations/core_features', data=data)
+    response = client.post(CORE_FEATURES, data=data)
     assert response.status_code == 200
     assert response.headers['X-Flamapy-Planner'].startswith('auto:')
+    assert response.headers['X-Flamapy-Exact'] == 'true'
+
+
+def test_allow_approximate_accepts_a_backend_below_the_model_level(client: FlaskClient) -> None:
+    model = (b'features\n    A\n        mandatory\n            B {Fun 8}\n'
+             b'constraints\n    B.Fun < 7\n')
+
+    def post(**fields: str) -> Any:
+        return client.post(SATISFIABLE, data={
+            'model': (io.BytesIO(model), 'arithmetic.uvl'), 'backend': 'sat', **fields})
+
+    refused = post()
+    assert refused.status_code == 422
+    assert 'allow_approximate' in refused.get_json()['error']
+    accepted = post(allow_approximate='true')
+    assert accepted.status_code == 200
+    assert accepted.headers['X-Flamapy-Exact'] == 'false'
 
 
 def test_plan_endpoint_explains_the_choice(client: FlaskClient) -> None:
     response = client.post(CONFIGURATIONS_NUMBER + '/plan', data=_model_upload())
     assert response.status_code == 200
     plan = response.get_json()
-    assert plan['plugin'] == 'bdd_metamodel'
-    assert plan['backend'] == 'bdd'
-    assert plan['transformation_chain'] == ['fm', 'bdd']
-    assert 'historical default backend' in plan['rationale']
-    assert 'pysat_metamodel' in plan['alternatives']
+    assert plan['backend'] in COUNTERS
+    assert plan['plugin'] == plan['backend']
+    assert plan['transformation_chain'] == ['fm', plan['backend']]
+    assert 'estimated' in plan['rationale']
+    assert plan['alternatives']
     assert isinstance(plan['estimated_cost_ms'], int)
 
 
@@ -188,14 +209,14 @@ def test_plan_only_exists_for_backend_selectable_operations(client: FlaskClient)
     assert response.status_code == 404
 
 
-def test_operation_errors_keep_the_2_8_status_with_a_reason(
+def test_an_operation_that_cannot_run_is_a_422_with_a_reason(
         client: FlaskClient, monkeypatch: pytest.MonkeyPatch) -> None:
     def failing(model_path: Any, operation_name: str, kwargs: dict[str, Any], timeout: int) -> Any:
         raise FlamaException("No installed backend can run 'configurations_number' on this model")
 
     monkeypatch.setattr(operations_routes, 'run_operation', failing)
     response = client.post(CONFIGURATIONS_NUMBER, data={**_model_upload(), 'backend': 'auto'})
-    assert response.status_code == 404
+    assert response.status_code == 422
     assert 'No installed backend' in response.get_json()['error']
 
 
@@ -217,7 +238,7 @@ def test_failing_producer_reports_its_reason(
     flask_app.config['OPERATION_TIMEOUT'] = timeout
     response = client.post('/api/v1/operations/generate_random_feature_model',
                            data={'num_features': '6'})
-    assert response.status_code == 404
+    assert response.status_code == 422
     assert response.get_json()['error'] == 'cannot generate that model'
 
 
@@ -269,7 +290,7 @@ def test_transformer_returns_the_modified_model_as_uvl(client: FlaskClient) -> N
                            data={**_model_upload(), 'name': 'cost', 'max_value': '9'})
     assert response.status_code == 200
     assert 'cost' in response.get_json()
-    assert response.headers['X-Flamapy-Plugin'] == 'fm_metamodel'
+    assert response.headers['X-Flamapy-Plugin'] == 'fm'
 
 
 def test_language_level_is_serialised(client: FlaskClient) -> None:
@@ -283,6 +304,15 @@ def test_json_parameters_are_parsed(client: FlaskClient) -> None:
     response = client.post('/api/v1/operations/coverage', data=data)
     assert response.status_code == 200
     assert 0.0 < response.get_json() <= 1.0
+
+
+def test_none_is_a_value_not_an_error(
+        client: FlaskClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Since 3.0 a failing operation raises, so None is what the operation answered.
+    monkeypatch.setattr(operations_routes, 'run_operation', lambda *_args: (None, {}))
+    response = client.post(SATISFIABLE, data=_model_upload())
+    assert response.status_code == 200
+    assert response.get_json() is None
 
 
 def test_swagger_spec_lists_every_route(client: FlaskClient) -> None:

@@ -1,7 +1,5 @@
 import multiprocessing
-import os
-from contextlib import contextmanager
-from typing import Any, Callable, Iterator, Optional
+from typing import Any, Callable, Optional
 
 from flamapy.core.exceptions import FlamaException
 from flamapy.interfaces.python.flamapy_feature_model import FLAMAFeatureModel
@@ -20,55 +18,30 @@ class OperationCrashed(RuntimeError):
     FlamaException, so it reaches the generic 500 handler without exposing its message."""
 
 
-# What an operation run hands back: the bare value, plus the provenance of the result
-# (``FLAMAFeatureModel.last_result`` as a dict without the value: plugin, backend, exact,
-# planner rationale, wall time, model hash), or None when the facade recorded none.
-Outcome = tuple[Any, Optional[dict[str, Any]]]
+# What an operation run hands back: the two halves of the facade's OperationResult envelope, the
+# value and the provenance (plugin, backend, exact, planner rationale, wall time, model hash).
+Outcome = tuple[Any, dict[str, Any]]
 
 
 def _load(model_path: str) -> FLAMAFeatureModel:
     try:
-        # raise_errors: a failing operation raises its FlamaException (the 3.0 contract)
-        # instead of returning None, so the API can report the reason.
-        return FLAMAFeatureModel(model_path, raise_errors=True)
+        return FLAMAFeatureModel(model_path)
     except FlamaException as exc:
         raise ModelParseError(str(exc)) from exc
 
 
-@contextmanager
-def _producers_raise() -> Iterator[None]:
-    """Producers are static facade methods with no instance to carry raise_errors: they follow
-    FLAMAPY_RAISE_ERRORS, set here for the duration of the call."""
-    previous = os.environ.get('FLAMAPY_RAISE_ERRORS')
-    os.environ['FLAMAPY_RAISE_ERRORS'] = '1'
-    try:
-        yield
-    finally:
-        if previous is None:
-            os.environ.pop('FLAMAPY_RAISE_ERRORS', None)
-        else:
-            os.environ['FLAMAPY_RAISE_ERRORS'] = previous
-
-
 def _execute(model_path: Optional[str], operation_name: str, kwargs: dict[str, Any]) -> Outcome:
-    if model_path is None:
-        # A producer (generate_random_feature_model): a static facade method, no model.
-        with _producers_raise():
-            return getattr(FLAMAFeatureModel, operation_name)(**kwargs), None
-    feature_model = _load(model_path)
-    value = getattr(feature_model, operation_name)(**kwargs)
-    envelope = feature_model.last_result
-    if envelope is None:
-        return value, None
+    # A producer (generate_random_feature_model) is a static facade method: no model.
+    target = FLAMAFeatureModel if model_path is None else _load(model_path)
+    envelope = getattr(target, operation_name)(**kwargs)
     provenance = envelope.to_dict()
     provenance.pop('value', None)
-    return value, provenance
+    return envelope.value, provenance
 
 
-def _plan(model_path: str, operation_name: str,
-          allow_approximate: Optional[bool]) -> dict[str, Any]:
+def _plan(model_path: str, operation_name: str) -> dict[str, Any]:
     feature_model = _load(model_path)
-    chosen = feature_model.plan(operation_name, allow_approximate=allow_approximate)
+    chosen = feature_model.plan(operation_name)
     return {'operation': operation_name, **chosen.to_dict(feature_model.fm_model.get_extension())}
 
 
@@ -131,10 +104,8 @@ def run_operation(
     return result
 
 
-def run_plan(
-    model_path: str, operation_name: str, allow_approximate: Optional[bool], timeout: int
-) -> dict[str, Any]:
+def run_plan(model_path: str, operation_name: str, timeout: int) -> dict[str, Any]:
     """Parse the model and ask the query planner which backend would run the operation."""
     chosen: dict[str, Any] = _run_in_child(
-        _plan, (model_path, operation_name, allow_approximate), timeout, operation_name)
+        _plan, (model_path, operation_name), timeout, operation_name)
     return chosen
