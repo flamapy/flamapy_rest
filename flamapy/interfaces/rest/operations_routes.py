@@ -265,8 +265,8 @@ def _api_call(operation_name: str) -> Any:
             value, provenance = run_operation(
                 model_path, operation_name, kwargs, current_app.config['OPERATION_TIMEOUT']
             )
-        except ModelParseError:
-            abort(400, "The uploaded model could not be parsed")
+        except ModelParseError as exc:
+            abort(400, f"The uploaded model could not be parsed: {exc}")
         except OperationTimeout as exc:
             abort(504, str(exc))
         except FlamaException as exc:
@@ -293,8 +293,8 @@ def _plan_call(operation_name: str) -> Any:
         try:
             chosen = run_plan(model_path, operation_name,
                               current_app.config['OPERATION_TIMEOUT'])
-        except ModelParseError:
-            abort(400, "The uploaded model could not be parsed")
+        except ModelParseError as exc:
+            abort(400, f"The uploaded model could not be parsed: {exc}")
         except OperationTimeout as exc:
             abort(504, str(exc))
         except FlamaException as exc:

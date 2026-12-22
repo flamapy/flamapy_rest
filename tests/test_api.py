@@ -45,6 +45,13 @@ def test_unparseable_model_returns_400(client: FlaskClient) -> None:
     assert 'parsed' in response.get_json()['error']
 
 
+def test_a_syntax_error_says_where_without_the_server_folder(client: FlaskClient) -> None:
+    data = {'model': (io.BytesIO(b'features\n    R\n        optionl\n            A\n'), 'm.uvl')}
+    error = client.post(SATISFIABLE, data=data).get_json()['error']
+    assert 'm.uvl could not be read. Syntax error at line 3' in error
+    assert 'flamapy_' not in error
+
+
 def test_satisfiable_returns_result(client: FlaskClient) -> None:
     response = client.post(SATISFIABLE, data=_model_upload())
     assert response.status_code == 200
