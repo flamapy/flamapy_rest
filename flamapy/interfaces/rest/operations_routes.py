@@ -12,7 +12,11 @@ from werkzeug.datastructures import FileStorage
 from werkzeug.utils import secure_filename
 from flamapy.core.exceptions import FlamaException
 from flamapy.core.models.language_level import LanguageLevel
-from flamapy.interfaces.python.flamapy_feature_model import FLAMAFeatureModel, Backend
+from flamapy.interfaces.python.flamapy_feature_model import (
+    LIMIT_PARAMETERS,
+    Backend,
+    FLAMAFeatureModel,
+)
 from flamapy.metamodels.configuration_metamodel.models import Configuration
 from flamapy.metamodels.fm_metamodel.models import FeatureModel
 from flamapy.metamodels.fm_metamodel.transformations import UVLWriter
@@ -113,8 +117,10 @@ def _facade_kind(method: Any) -> str:
 
 
 def _operation_params(method: Any) -> list[inspect.Parameter]:
-    """Call-relevant parameters of a facade method (excluding ``self``)."""
-    return [p for p in inspect.signature(method).parameters.values() if p.name != 'self']
+    """The parameters of a facade method that a request can set: not ``self``, nor the limits,
+    which are the server's (OPERATION_TIMEOUT)."""
+    return [p for p in inspect.signature(method).parameters.values()
+            if p.name != 'self' and p.name not in LIMIT_PARAMETERS]
 
 
 def _is_file_param(param: inspect.Parameter) -> bool:

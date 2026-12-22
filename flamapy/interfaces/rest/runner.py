@@ -1,12 +1,9 @@
-import multiprocessing
 from typing import Any, Callable, Optional
 
-from flamapy.core.exceptions import FlamaException, MalformedModelError
+from flamapy.core import exceptions as core_exceptions
+from flamapy.core.exceptions import FlamaException, MalformedModelError, OperationTimeout
+from flamapy.core.isolation import IsolatedCall
 from flamapy.interfaces.python.flamapy_feature_model import FLAMAFeatureModel
-
-
-class OperationTimeout(Exception):
-    """The operation exceeded the configured time budget and was killed."""
 
 
 class ModelParseError(Exception):
@@ -16,6 +13,10 @@ class ModelParseError(Exception):
 class OperationCrashed(RuntimeError):
     """The operation failed with an unexpected error (a bug, not a FlamaException). Never a
     FlamaException, so it reaches the generic 500 handler without exposing its message."""
+
+
+__all__ = [
+    'ModelParseError', 'OperationCrashed', 'OperationTimeout', 'run_operation', 'run_plan']
 
 
 # What an operation run hands back: the two halves of the facade's OperationResult envelope, the
@@ -49,53 +50,25 @@ def _plan(model_path: str, operation_name: str,
     return {'operation': operation_name, **chosen.to_dict(feature_model.fm_model.get_extension())}
 
 
-def _child(conn: Any, task: Callable[..., Any], args: tuple[Any, ...]) -> None:
-    try:
-        conn.send(('ok', task(*args)))
-    except ModelParseError as exc:
-        conn.send(('parse_error', str(exc)))
-    except FlamaException as exc:
-        conn.send(('flama_error', str(exc)))
-    except Exception as exc:  # pylint: disable=broad-except
-        conn.send(('crash', f'{type(exc).__name__}: {exc}'))
-    finally:
-        conn.close()
-
-
 def _run_in_child(task: Callable[..., Any], args: tuple[Any, ...], timeout: int,
                   label: str) -> Any:
-    """Run ``task(*args)`` enforcing ``timeout`` seconds by executing it in a forked child
-    process: solver code is CPU-bound C that threads or signals cannot reliably interrupt,
-    but a child process can always be killed. A timeout of 0 runs the task inline.
+    """Run ``task(*args)`` in a child process that is killed after ``timeout`` seconds. A
+    timeout of 0 runs the task inline.
 
     Errors come back as :class:`ModelParseError`, :class:`FlamaException` (the operation could
-    not run, with its reason) or :class:`OperationCrashed` (anything else), with the same types
-    whether the task ran in a child or inline."""
+    not run, with its reason; :class:`OperationTimeout` is one) or, from a child,
+    :class:`OperationCrashed` (anything else)."""
     if timeout <= 0:
         return task(*args)
-
-    ctx = multiprocessing.get_context('fork')
-    parent_conn, child_conn = ctx.Pipe(duplex=False)
-    process = ctx.Process(target=_child, args=(child_conn, task, args))
-    process.start()
-    child_conn.close()
     try:
-        if not parent_conn.poll(timeout):
-            raise OperationTimeout(f"Operation '{label}' exceeded the {timeout}s time limit")
-        status, payload = parent_conn.recv()
-    finally:
-        if process.is_alive():
-            process.terminate()
-        process.join()
-        parent_conn.close()
-
-    if status == 'parse_error':
-        raise ModelParseError(payload)
-    if status == 'flama_error':
-        raise FlamaException(payload)
-    if status == 'crash':
-        raise OperationCrashed(payload)
-    return payload
+        return IsolatedCall(
+            task, *args, timeout=timeout, label=f"Operation '{label}'").result()
+    except core_exceptions.OperationCrashed as exc:
+        raise OperationCrashed(str(exc)) from exc
+    except (FlamaException, ModelParseError):
+        raise
+    except Exception as exc:
+        raise OperationCrashed(f'{type(exc).__name__}: {exc}') from exc
 
 
 def run_operation(
