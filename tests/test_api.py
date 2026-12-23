@@ -353,3 +353,20 @@ def test_a_malformed_model_is_a_400_unless_allowed(client: FlaskClient) -> None:
     assert accepted.headers['X-Flamapy-Exact'] == 'false'
     assert 'is declared twice (lines 4 and 5)' in json.loads(accepted.headers['X-Flamapy-Caveats'])[0]
     assert post(SATISFIABLE).status_code == 400  # not answered from the cache
+
+
+@pytest.mark.parametrize('backend', ['', 'sat', 'bdd', 'z3'])
+def test_partial_configuration(client: FlaskClient, backend: str) -> None:
+    def count(content: bytes) -> Any:
+        data = {**_model_upload(), 'backend': backend,
+                'partial_configuration': (io.BytesIO(content), 'partial.csvconf')}
+        return client.post(CONFIGURATIONS_NUMBER, data=data)
+
+    total = client.post(CONFIGURATIONS_NUMBER, data=_model_upload()).get_json()
+    with_feature, without = count(b'BASIC,True\n'), count(b'BASIC,False\n')
+    assert with_feature.status_code == without.status_code == 200
+    assert with_feature.get_json() + without.get_json() == total
+    assert with_feature.get_json() < total
+    unknown = count(b'Unknown,True\n')
+    assert unknown.status_code == 422
+    assert 'Unknown' in unknown.get_json()['error']
