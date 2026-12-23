@@ -135,7 +135,7 @@ from flamapy.interfaces.python.flamapy_feature_model import FLAMAFeatureModel
 
 CONFIGURATIONS_NUMBER = '/api/v1/operations/configurations_number'
 CORE_FEATURES = '/api/v1/operations/core_features'
-COUNTERS = {'bdd', 'sdd', 'pysat'}
+COUNTERS = {'bdd', 'sdd', 'dnnf', 'pysat'}
 
 
 def test_every_facade_method_has_a_route() -> None:
@@ -164,7 +164,7 @@ def test_auto_backend_reports_the_planner(client: FlaskClient) -> None:
     response = client.post(CONFIGURATIONS_NUMBER, data={**_model_upload(), 'backend': 'auto'})
     assert response.status_code == 200
     assert response.get_json() == 816
-    # Which counter is cheapest depends on the installed plugins (flamapy-sdd is optional).
+    # Which counter is cheapest depends on the optional plugins (flamapy-sdd and flamapy-dnnf).
     backend = response.headers['X-Flamapy-Backend']
     assert backend in COUNTERS
     assert response.headers['X-Flamapy-Planner'].startswith(f'auto: {backend}')
