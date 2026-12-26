@@ -1,4 +1,5 @@
 import logging
+import sys
 import time
 
 from flask import Flask, Response, g, jsonify, request
@@ -11,6 +12,11 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 from flamapy.interfaces.rest.operations_routes import PROVENANCE_HEADERS, operations_bp
 from flamapy.interfaces.rest.config import load_config
 from flamapy.interfaces.rest.extensions import limiter, result_cache
+
+# Python refuses to write integers of more than 4,300 digits, and large models have more
+# configurations than that. It still needs a limit: reading a number that a client sends takes
+# a time that grows with the square of its digits.
+sys.set_int_max_str_digits(100_000)
 
 # Creating the app and configuring the cors
 app = Flask(__name__)

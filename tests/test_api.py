@@ -60,6 +60,14 @@ def test_satisfiable_returns_result(client: FlaskClient) -> None:
     assert response.headers['X-Cache'] == 'MISS'
 
 
+def test_counts_have_more_digits_than_python_allows_by_default(client: FlaskClient) -> None:
+    model = 'features\n\tRoot\n\t\toptional\n' + ''.join(f'\t\t\tF{i}\n' for i in range(15000))
+    response = client.post('/api/v1/operations/estimated_number_of_configurations',
+                           data={'model': (io.BytesIO(model.encode()), 'large.uvl')})
+    assert response.status_code == 200
+    assert response.get_json() == 2 ** 15000
+
+
 def test_oversized_upload_returns_413(client: FlaskClient) -> None:
     flask_app.config['MAX_CONTENT_LENGTH'] = 1024
     try:
